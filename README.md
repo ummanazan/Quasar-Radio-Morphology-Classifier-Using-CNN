@@ -1,269 +1,201 @@
 # FIRST Radio Morphology Classifier (`AstroHybrid`)
 
-## Modular Deep Learning Pipeline & Interactive Browser Studio for 1.4 GHz Radio Quasar Morphology
-
 ![Morphology Showcase Grid](assets/morphology_showcase_grid.png)
 
-This repository provides a complete, reproducible Python pipeline and local browser studio for downloading **FIRST (Faint Images of the Radio Sky at Twenty-Centimeters)** 1.4 GHz survey cutouts, extracting physical 2D Gaussian shape parameters, and classifying radio quasar morphology using a fused Convolutional Neural Network + Multilayer Perceptron architecture (`AstroHybrid`).
+A Python pipeline that downloads **FIRST** 1.4 GHz radio cutouts for a sky position, validates what comes back, extracts fitted 2D-Gaussian shape features, and classifies the source as `COMPACT`, `EXTENDED`, `FAINT` or `FRII` with a small hybrid CNN + feature model. It also includes a reproducible evaluation script, a flux-robustness stress test, and a local browser studio.
 
-By default, the pipeline ships with the frozen, Optuna-tuned baseline checkpoint (`GaussianOn_MinimumLoss_400epochs.pt`) and study database (`GaussOn_MinLoss_400epochs.db`) for immediate out-of-the-box inference. For researchers looking to push classification accuracy further on larger or higher-resolution radio catalogs (such as VLASS), `train_classifier.py` and `streamlined_model.py` also expose modular flags for **inverse hyperbolic sine (`asinh`) flux scaling, `BatchNorm2d` layers, $D_4$ dihedral rotation/flip augmentation, held-out test set evaluation, and automated Optuna hyperparameter search**.
+This was my senior research project in Prof. Eilat Glikman's group at Middlebury (2025). Training ran on Middlebury's ADA HPC cluster.
 
----
+**Headline numbers.** The shipped checkpoint on a held-out test set of 287 sources:
 
-## Live Pipeline Diagnostic & Studio Preview
+| | |
+|---|---|
+| Accuracy | **0.920** |
+| Macro-F1 | **0.840** |
+| Log loss | 0.252 |
 
-![Pipeline Diagnostic FRII](assets/pipeline_diagnostic_frii.png)
-
----
-
-## Architecture Overview (`AstroHybrid`)
-
-The classifier fuses spatial convolutional features with parametric elliptical morphology:
-
-```
-FIRST 1.4 GHz FITS Cutout (1 arcmin, 33x33 px)
-  |
-  +---> [Image Branch: 3-Layer CNN]
-  |       Conv2d(1->16, 3x3) -> [Optional BatchNorm2d] -> ReLU -> MaxPool2d(2)
-  |       Conv2d(16->32, 3x3) -> [Optional BatchNorm2d] -> ReLU -> MaxPool2d(2)
-  |       Conv2d(32->64, 3x3) -> [Optional BatchNorm2d] -> ReLU -> MaxPool2d(2)
-  |       Flatten() ---> 1024-d spatial embedding
-  |
-  +---> [Gaussian Branch: Astropy LevMarLSQFitter + MLP]
-          Fit 2D Gaussian (amplitude fixed = 1, centered at cutout midpoint)
-          Extract [sigma_x, sigma_y, theta] (3 physical shape parameters)
-          Linear(3->16) -> ReLU -> Dropout(0.1) -> Linear(16->16) -> ReLU ---> 16-d shape embedding
-  |
-  +---> [Feature Fusion Head]
-          Concat([1024-d CNN, 16-d Gaussian]) -> 1040-d vector
-          Linear(1040->64) -> ReLU -> Dropout(p_dropout) -> Linear(64->4) -> Softmax
-```
-
-**Supported Output Classes (Fixed Alphabetical Order):**
-1. `COMPACT`: Unresolved core-dominated radio sources.
-2. `EXTENDED`: Resolved asymmetric or single-lobe extended emission.
-3. `FAINT`: Low signal-to-noise detections near the FIRST survey threshold.
-4. `FRII`: Classical Fanaroff-Riley Type II edge-brightened double-lobed jets.
+Reproduce them with `evaluate.py` (see [Results](#results)).
 
 ---
 
-## Quickstart Tutorial
-
-### Step 1: Installation
-
-Clone the repository and install the dependencies:
+## Quickstart
 
 ```bash
 git clone https://github.com/ummanazan/Quasar-Radio-Morphology-Classifier-Using-CNN.git
 cd Quasar-Radio-Morphology-Classifier-Using-CNN
 pip install -r requirements.txt
+python -m unittest discover -p "test_*.py" -v      # 10 tests, about 1 s on CPU
 ```
 
-### Step 2: Run an Instant Offline Prediction (Bundled Real FIRST Cutouts)
-
-Four real `33x33` FIRST FITS cutouts (`sample_compact.fits`, `sample_extended.fits`, `sample_faint.fits`, `sample_frii.fits`) are bundled in `sample_fits/` so you can test the classifier offline before querying STScI:
+**Classify a bundled real FIRST cutout (offline):**
 
 ```bash
-python streamlined_model.py \
-  --predict \
-  --fits_path sample_fits/sample_frii.fits \
-  --model GaussianOn_MinimumLoss_400epochs.pt \
-  --output outputs/
+python streamlined_model.py --predict --fits_path sample_fits/sample_frii.fits \
+  --model GaussianOn_MinimumLoss_400epochs.pt --output outputs/
 ```
 
-This prints the predicted class (`FRII`, probability `0.997`), writes the publication-style inset bar plot to `outputs/`, and appends the probability row to `outputs/predictions.csv`:
+This prints `FRII` (p = 0.997), writes an inset plot to `outputs/`, and appends a row to `outputs/predictions.csv`.
 
 ![Single Target Prediction Output](assets/example_frii_prediction.png)
 
-### Step 3: Launch the Interactive Browser Studio (`dashboard.py`)
+**Classify a live sky position (downloads from STScI):**
 
-To inspect cutouts visually, compare flux normalization modes, drag-and-drop local `.fits` files, or query live coordinates from STScI FIRST in a dark-mode astronomy studio:
+```bash
+python streamlined_model.py --predict --ra 123.3628833 --dec 10.0734668 \
+  --model GaussianOn_MinimumLoss_400epochs.pt --output outputs/
+```
+
+**Classify a whole catalog** (the model is loaded once; downloads are parallel):
+
+```bash
+python streamlined_model.py --batch --input_csv catalog.csv --ra_col ra --dec_col dec \
+  --model GaussianOn_MinimumLoss_400epochs.pt --output outputs/ --workers 4
+```
+
+**Browser studio** (stdlib `http.server`, no GUI dependencies):
 
 ```bash
 python dashboard.py --port 8765
 ```
 
-This opens `http://127.0.0.1:8765` in your browser using Python's built-in `http.server` (zero extra GUI packages required). To regenerate the static showcase PNGs in `assets/` from the command line:
+![Pipeline Diagnostic FRII](assets/pipeline_diagnostic_frii.png)
 
-```bash
-python dashboard.py --generate-assets
+---
+
+## How the pipeline works
+
+```
+RA/Dec ──> FITSDownloader ──> validate (must start with FITS "SIMPLE" header; HTML error pages rejected)
+              │                     │
+              │                     └─ cache by filename; per-row failures logged and skipped in batch mode
+              ▼
+     33x33 cutout (1 arcmin, raw Jy/beam) ──> standardize shape (center crop / pad)
+              │
+              ├──> [Image branch] 3x (Conv3x3 -> [BatchNorm] -> ReLU -> MaxPool) -> 1024-d
+              │
+              └──> [Shape branch] Astropy LevMar 2D Gaussian fit on the peak-normalized cutout
+                                  -> (sigma_x, sigma_y, theta) -> MLP 3->16->16
+                                  │
+              concat (1040-d) -> Linear 64 -> Dropout -> Linear 4 -> softmax
 ```
 
-### Step 4: Predict Live Sky Coordinates from STScI FIRST (`--ra` / `--dec`)
+**Design choices:**
+- The Gaussian branch gives the network an explicit, physically meaningful elongation and orientation signal that a 33x33 CNN learns poorly from about 1,300 examples.
+- These features are scale-invariant: the fit runs on the peak-normalized image, and `test_gaussian_features_are_flux_scale_invariant` checks this.
+- Class imbalance (FRII is about 7% of the data) is handled with a `WeightedRandomSampler` rather than loss weights.
 
-Given any J2000 Right Ascension and Declination in decimal degrees, `FITSDownloader` converts the coordinates to sexagesimal format, downloads the `1.0` arcminute FITS cutout from `sundog.stsci.edu/cgi-bin/firstimage`, generates a percentile-normalized GIF (`outputs/gifs/`), and classifies the source:
+---
+
+## Data and training
+
+- **Sample:** quasars from the W2M red/blue quasar catalog, cross-matched to FIRST. That gives 1,908 labeled 33x33 cutouts after filtering (classes with fewer than 4 examples dropped).
+- **Split:** stratified 70/15/15, giving **1,334 train / 287 val / 287 test**. The split was frozen to `.npy` files so every model is compared on the same sources.
+- **Hyperparameter search:**
+  - A 400-task SLURM job array on the ADA cluster. Each task was an Optuna worker running 5 trials against a shared study.
+  - Each trial ran up to 400 epochs with a `MedianPruner`.
+  - The bundled study database `GaussOn_MinLoss_400epochs.db` records **1,995 trials (1,315 complete, 680 pruned)**.
+- **Final model:** retrained with the selected trial's parameters (`lr=0.0011`, `weight_decay=0.0986`, `dropout=0.1106`, `batch=8`) for up to 550 epochs, keeping the best validation-loss epoch. The "400epochs" in the filename refers to the search budget, not the final run.
+- **Not redistributed:** the labeled arrays come from the research group's catalog. Evaluation needs the frozen split (`X/G/y_{train,val,test}.npy`), which is available on request, pending my advisor's OK.
+
+---
+
+## Results
 
 ```bash
-python streamlined_model.py \
-  --predict \
-  --ra 123.3628833 \
-  --dec 10.0734668 \
-  --model GaussianOn_MinimumLoss_400epochs.pt \
-  --output outputs/
+python evaluate.py --model GaussianOn_MinimumLoss_400epochs.pt --npy_dir path/to/NPY_FILES
 ```
 
-To download the FITS and GIF cutouts without running inference:
+### Shipped checkpoint (`GaussianOn_MinimumLoss_400epochs.pt`, raw flux), held-out test set (n = 287)
 
-```bash
-python streamlined_model.py --download --ra 123.3628833 --dec 10.0734668 --output outputs/
+| Class | Precision | Recall | F1 | Support |
+|---|---|---|---|---|
+| COMPACT | 0.905 | 0.963 | 0.933 | 109 |
+| EXTENDED | 0.759 | 0.647 | 0.698 | 34 |
+| FAINT | 0.992 | 0.992 | 0.992 | 124 |
+| FRII | 0.778 | 0.700 | 0.737 | 20 |
+| **Overall** | | | acc **0.920**, macro-F1 **0.840**, weighted-F1 0.917 | 287 |
+
+Confusion matrix (rows = true, cols = predicted; order COMPACT, EXTENDED, FAINT, FRII):
+
+```
+[[105   4   0   0]
+ [  8  22   0   4]
+ [  1   0 123   0]
+ [  2   3   1  14]]
 ```
 
-### Step 5: High-Throughput Batch Catalog Classification (`--batch`)
+**Reading it:**
+- The errors are almost all EXTENDED vs. COMPACT/FRII. These are physically adjacent classes at FIRST's 5" resolution.
+- FAINT is near perfect.
+- The two rare classes have wide uncertainty: 20 and 34 test examples.
+- A few thesis configurations were compared on this same test set, so treat these numbers as mildly optimistic.
 
-To classify an entire CSV catalog of quasars, pass `--batch` with `--input_csv`. The model weights are loaded once into memory and FITS downloads can be parallelized across worker threads via `--workers`:
+### Flux-scale stress test: the model uses brightness
+
+Morphology should not change if a source is uniformly brighter or fainter. `evaluate.py` multiplies every test cutout by a constant and counts how many predictions change:
+
+| Scale | v1 shipped: accuracy | v1: predictions changed | v2 (asinh + BN): accuracy | v2: predictions changed |
+|---|---|---|---|---|
+| x0.1 | 0.641 | 35% | 0.871 | 0% |
+| x0.5 | 0.815 | 14% | 0.871 | 0% |
+| x1 | **0.920** | 0% | 0.871 | 0% |
+| x2 | 0.812 | 16% | 0.871 | 0% |
+| x10 | 0.244 | 75% | 0.871 | 0% |
+
+**What the stress test shows:**
+- The shipped model was trained on raw Jy/beam flux, so absolute brightness leaks into its decision. For example, a FAINT source scaled 10x becomes "FRII".
+- **v2** (`astrohybrid_v2_asinh_bn_aug.pt`, trained on the same frozen split, selected on validation, scored on test once) uses per-cutout asinh scaling, BatchNorm, and D4 rotation/flip augmentation. It is invariant by construction.
+- But v2 scores **0.871 accuracy / 0.770 macro-F1**: about 5 points lower.
+- **Conclusion:** brightness is genuinely informative in this sample. FAINT is partly defined by low flux, and FRII sources skew bright. Removing it costs accuracy. The right next step is to normalize the image *and* pass log peak flux as an explicit feature, so that the dependence is deliberate, visible and testable rather than accidental.
+- v2 reused v1's hyperparameters and was trained once (seed 42), so it is a lower bound, not a tuned result.
 
 ```bash
-python streamlined_model.py \
-  --batch \
-  --input_csv catalog.csv \
-  --ra_col ra \
-  --dec_col dec \
-  --model GaussianOn_MinimumLoss_400epochs.pt \
-  --output outputs/ \
-  --workers 4
+python train_classifier.py --npy_dir path/to/NPY_FILES --out_model astrohybrid_v2_asinh_bn_aug.pt \
+  --normalize asinh --batchnorm --augment --epochs 500
+python evaluate.py --model astrohybrid_v2_asinh_bn_aug.pt --npy_dir path/to/NPY_FILES --normalize asinh
 ```
 
 ---
 
-## Retraining & Extending the Model (`train_classifier.py`)
+## Known limitations
 
-### 1. Reproducing the Baseline Checkpoint
-All default CLI flags in `train_classifier.py` match the exact Optuna-tuned parameters used to train `GaussianOn_MinimumLoss_400epochs.pt` (`epochs=500`, `batch_size=8`, `lr=0.00110`, `dropout=0.1106`, `weight_decay=0.09863`, `val_split=0.15`, `seed=42`):
-
-```bash
-python train_classifier.py \
-  --catalog my_training_data.csv \
-  --fits_col fits_cutout_path \
-  --label_col morphology_first \
-  --out_model reproduced_baseline.pt
-```
-
-### 2. Training an Enhanced Next-Generation Model (Recommended for Researchers)
-Because the pretrained `GaussianOn_MinimumLoss_400epochs.pt` weights are frozen to preserve exact thesis reproducibility, the enhancement modules added in this repository are **opt-in via CLI flags**. If you are training a new checkpoint from scratch, enable them to improve generalization and dynamic-range stability:
-
-```bash
-python train_classifier.py \
-  --catalog my_training_data.csv \
-  --fits_col fits_cutout_path \
-  --label_col morphology_first \
-  --out_model astrohybrid_v2_enhanced.pt \
-  --normalize asinh \
-  --batchnorm \
-  --augment \
-  --test_split 0.15 \
-  --allow_resize
-```
-
-When running inference with an enhanced checkpoint in `streamlined_model.py`, pass the matching `--normalize asinh` flag (`--batchnorm` is auto-detected from the saved `state_dict` keys):
-
-```bash
-python streamlined_model.py \
-  --predict \
-  --fits_path sample_fits/sample_frii.fits \
-  --model astrohybrid_v2_enhanced.pt \
-  --normalize asinh \
-  --output outputs/
-```
-
-### 3. Automated Optuna Hyperparameter Search (`--tune`)
-You can run a fresh Optuna hyperparameter sweep over learning rate, dropout, weight decay, and batch size (optionally logged to a SQLite database) and automatically retrain the best configuration:
-
-```bash
-python train_classifier.py \
-  --catalog my_training_data.csv \
-  --out_model best_tuned_model.pt \
-  --normalize asinh \
-  --batchnorm \
-  --augment \
-  --tune \
-  --n_trials 40 \
-  --study_db custom_optuna_study.db
-```
+- **Brightness dependence** of the shipped checkpoint (above). Use v2 when sources may be calibrated differently from FIRST.
+- **One Gaussian per source.** A single 2D Gaussian can lock onto one lobe of a well-separated FRII double. Two-component fits or image moments would help.
+- **FIRST resolution (5").** Structure smaller than the beam is invisible to any model. Pairing FIRST with VLASS (2.5") cutouts is the natural extension.
+- **Orientation features are not canonicalized.** The fitter's `(sigma_x, sigma_y, theta)` has the usual parameterization ambiguity. Encoding theta as `sin 2θ, cos 2θ` with `sigma_x >= sigma_y` would be cleaner.
+- **HPC search.** 400 workers shared one SQLite Optuna store and one "best checkpoint" path. That worked, but SQLite locking is fragile at that concurrency and the shared path meant the file held whichever trial improved last. I retrained from the chosen parameters for that reason. Next time: a server-backed store (Postgres or journal storage) and per-trial checkpoints.
 
 ---
 
-## Baseline Results
+## Changelog (November 2026)
 
-**Evaluated on `GAUSS=ON` with Best Optuna Hyperparameters (`GaussOn_MinLoss_400epochs.db`):**
-
-- **Loss:** `0.338`
-- **Accuracy:** `0.906` (`90.6%`)
-- **F1-Macro:** `0.801`
-- **F1-Weighted:** `0.901`
-
-| Class     | Precision | Recall | F1-score | Support |
-|-----------|-----------|--------|----------|---------|
-| COMPACT   | 0.91      | 0.96   | 0.93     | 109     |
-| EXTENDED  | 0.70      | 0.62   | 0.66     | 34      |
-| FAINT     | 0.98      | 0.99   | 0.98     | 124     |
-| FRII      | 0.73      | 0.55   | 0.63     | 20      |
-
-**Tuned Hyperparameters Preserved in Code Defaults:**
-- `lr`: `0.00110`
-- `weight_decay`: `0.09863`
-- `dropout`: `0.11060309102163843`
-- `batch_size`: `8`
-- `epochs`: `550` (`500` default in CLI)
+- **Corrected the README metrics.** The previous README quoted 0.906 / 0.801 / 0.338, which did not match the shipped checkpoint. The numbers above come from `evaluate.py` on the frozen test split.
+- **Fixed an augmentation bug** in `AstroDataset._augment_sample`. For odd 90-degree rotations it both swapped `sigma_x`/`sigma_y` *and* added 90 degrees to `theta`. Those two changes cancel, so the shape features described the *unrotated* source while the image was rotated. `test_augmentation_keeps_features_consistent` refits the Gaussian on augmented images; it fails on the old code and passes now. The shipped checkpoint never used augmentation, so its results are unaffected.
+- **Added `evaluate.py`** (metrics, confusion matrix, flux-scale stress test, JSON output) and **`--npy_dir`** frozen-split training.
+- **Replaced a misleading test.** It asserted that a synthetic 1 Jy compact blob is classified FRII. It is now an exact regression on the four bundled *real* cutouts, plus feature, augmentation and split-validation tests.
+- **Added the v2 checkpoint** and its comparison.
 
 ---
 
-## Known Limitations & Roadmap for Future Contributors
-
-The shipped checkpoint (`GaussianOn_MinimumLoss_400epochs.pt`) represents a fixed undergraduate thesis snapshot. Researchers and contributors building on this work should note the following physical and modeling limitations, along with the tools already built into this codebase to address them:
-
-1. **Unnormalized Raw Flux in the Frozen Baseline Checkpoint (`--normalize none`):**
-   - *Limitation:* The original `GaussianOn_MinimumLoss_400epochs.pt` weights were trained on raw FITS flux arrays (in Jy/beam) without `BatchNorm2d`, while only the 2D Gaussian fitter normalized the array to `[0, 1]`. Because radio quasar peak flux densities span orders of magnitude, bright sources dominate convolutional activations.
-   - *How to improve:* Train a new checkpoint using `--normalize asinh --batchnorm` in `train_classifier.py`, which applies inverse hyperbolic sine scaling and per-layer batch normalization.
-2. **Rotational Sensitivity on Small Minority Classes (`EXTENDED` & `FRII`):**
-   - *Limitation:* Radio jet orientation on the sky is physically isotropic, but standard 2D convolution is not rotationally invariant. With only 34 `EXTENDED` and 20 `FRII` support samples in the evaluation split, unaugmented training under-samples jet position angles.
-   - *How to improve:* Enable `--augment` in `train_classifier.py`, which applies random $90^\circ$ rotations and flips while analytically updating $(\sigma_x, \sigma_y, \theta)$ in `AstroDataset`, or replace the CNN stem with $E(2)$-steerable group-equivariant convolutions (`e2cnn` / `escnn`).
-3. **Single-Component 2D Gaussian Approximation for Multi-Lobed `FRII` Sources:**
-   - *Limitation:* Fitting a single 2D Gaussian centered at `(16, 16)` works well for `COMPACT` and slightly resolved `EXTENDED` sources, but well-separated double lobes in `FRII` quasars have a central flux minimum or weak core, causing a single Gaussian fit to lock onto only one lobe or the faint core.
-   - *How to improve:* Extend `gaussian_params()` in `streamlined_model.py` to fit a two-component Gaussian mixture or extract image moment invariants (Hu moments, peak-to-integrated flux ratio, and lobe separation distance).
-4. **FIRST Survey Angular Resolution Ceiling (`5"` vs. VLASS `2.5"`):**
-   - *Limitation:* FIRST operates at `1.4 GHz` with a `5` arcsecond synthesized beam (`1.8"`/pixel on a `33x33` cutout). Compact steep-spectrum sources or sub-galactic jets smaller than `~5"` cannot be resolved by FIRST regardless of neural network architecture.
-   - *How to improve:* Pair the `1 arcmin` FIRST cutout with a second channel containing the `2.5"` resolution **VLASS (3 GHz)** cutout using `--cutout_size` and `--allow_resize`.
-5. **Validation-Selected Checkpoint Without Nested Cross-Validation:**
-   - *Limitation:* The baseline checkpoint was selected by minimum validation loss on a single 85%/15% stratified split.
-   - *How to improve:* Pass `--test_split 0.15` in `train_classifier.py` to evaluate on a strictly held-out test split with an automated `scikit-learn` confusion matrix.
-
----
-
-## Repository Structure & Automated Tests
+## Repository layout
 
 ```
-Quasar-Radio-Morphology-Classifier-Using-CNN/
-├── assets/                                # Generated showcase figures for README
-│   ├── morphology_showcase_grid.png
-│   ├── pipeline_diagnostic_frii.png
-│   └── example_frii_prediction.png
-├── sample_fits/                           # Real 33x33 FIRST FITS cutouts for each class
-│   ├── sample_compact.fits
-│   ├── sample_extended.fits
-│   ├── sample_faint.fits
-│   └── sample_frii.fits
-├── streamlined_model.py                   # Inference CLI, downloader, & canonical model
-├── train_classifier.py                    # Modular training & Optuna tuning CLI
-├── dashboard.py                           # Local interactive browser studio & asset generator
-├── test_classifier.py                     # Automated unit & regression test suite
-├── GaussianOn_MinimumLoss_400epochs.pt    # Pretrained AstroHybrid weights
-├── GaussOn_MinLoss_400epochs.db           # Optuna SQLite study database
-└── requirements.txt                       # Python package dependencies
+streamlined_model.py   inference CLI, FIRST downloader, Gaussian features, AstroHybrid model
+train_classifier.py    training (catalog CSV or frozen .npy splits), optional Optuna search
+evaluate.py            held-out metrics + flux-scale stress test
+dashboard.py           local browser studio and README figure generator
+test_classifier.py     unit + regression tests
+GaussianOn_MinimumLoss_400epochs.pt   shipped checkpoint (raw flux)
+astrohybrid_v2_asinh_bn_aug.pt        v2 checkpoint (use --normalize asinh)
+GaussOn_MinLoss_400epochs.db          Optuna study (1,995 trials)
+results/                              evaluate.py JSON outputs for both checkpoints
+sample_fits/                          four real FIRST cutouts, one per class
 ```
 
-Run the automated test suite to verify default parameters, checkpoint reproducibility, non-`33x33` cutout standardization, and data augmentation:
-
-```bash
-python -m unittest discover -p "test_*.py" -v
-```
-
----
+Tested with Python 3.13, torch 2.9.1 (CPU), astropy 7.1.1, scikit-learn 1.7.2, numpy 2.3.5. `optuna` is needed only for `--tune`.
 
 ## Citation
 
-If you use this classifier or pipeline in academic work, please cite:
+Umman Azan, 2025. *FIRST Hybrid CNN-Gaussian Quasar Morphology Classifier.* Senior research, Middlebury College.
 
-*Umman Azan, 2025. FIRST Hybrid CNN-Gaussian Quasar Morphology Classifier.*
-
-## Contact
-Email: umman.azan@columbia.edu & ummanazan@gmail.com
+Contact: umman.azan@columbia.edu

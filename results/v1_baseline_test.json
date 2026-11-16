@@ -1,0 +1,64 @@
+{
+  "model": "GaussianOn_MinimumLoss_400epochs.pt",
+  "split": "test",
+  "normalize": "none",
+  "n": 287,
+  "accuracy": 0.9198606271777003,
+  "f1_macro": 0.8401309052200393,
+  "f1_weighted": 0.9171296417582867,
+  "log_loss": 0.2524572448696308,
+  "support": {
+    "COMPACT": 109,
+    "EXTENDED": 34,
+    "FAINT": 124,
+    "FRII": 20
+  },
+  "confusion_matrix": [
+    [
+      105,
+      4,
+      0,
+      0
+    ],
+    [
+      8,
+      22,
+      0,
+      4
+    ],
+    [
+      1,
+      0,
+      123,
+      0
+    ],
+    [
+      2,
+      3,
+      1,
+      14
+    ]
+  ],
+  "flux_scale_stress": {
+    "0.1": {
+      "accuracy": 0.6411149825783972,
+      "changed_all": 0.3519163763066202,
+      "changed_non_faint": 0.6134969325153374
+    },
+    "0.5": {
+      "accuracy": 0.8153310104529616,
+      "changed_all": 0.13588850174216027,
+      "changed_non_faint": 0.2331288343558282
+    },
+    "2.0": {
+      "accuracy": 0.8118466898954704,
+      "changed_all": 0.156794425087108,
+      "changed_non_faint": 0.06748466257668712
+    },
+    "10.0": {
+      "accuracy": 0.24390243902439024,
+      "changed_all": 0.7526132404181185,
+      "changed_non_faint": 0.5705521472392638
+    }
+  }
+}

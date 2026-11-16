@@ -72,12 +72,13 @@ class AstroDataset(Dataset):
     @staticmethod
     def _augment_sample(img, g):
         sx, sy, theta = float(g[0]), float(g[1]), float(g[2])
-        # Random 90-degree rotation k in {0, 1, 2, 3}
+        # Random 90-degree rotation k in {0, 1, 2, 3}.
+        # Rotating an elliptical Gaussian by k*90 deg keeps (sigma_x, sigma_y) and adds k*pi/2 to theta.
+        # (An earlier version also swapped sigma_x/sigma_y, which cancels the rotation and leaves the
+        # features describing the unrotated source; test_augmentation_keeps_features_consistent guards this.)
         k = int(np.random.randint(0, 4))
         if k > 0:
             img = np.rot90(img, k=k).copy()
-            if k % 2 == 1:
-                sx, sy = sy, sx
             theta = float((theta + k * (np.pi / 2.0)) % np.pi)
         # Random horizontal flip
         if np.random.rand() < 0.5:
@@ -155,6 +156,24 @@ def preprocess_catalog(
     return np.stack(images), np.stack(gauss), np.array(labels), le
 
 
+def load_npy_splits(npy_dir, include_test=True):
+    """
+    Load frozen splits saved as X_{split}.npy (N,33,33 raw flux), G_{split}.npy (N,3 Gaussian
+    features) and y_{split}.npy (N, label index in LABELS order) for split in train/val/test.
+    These are the exact arrays used for the thesis model, so results are comparable across runs.
+    """
+    names = ["train", "val"] + (["test"] if include_test else [])
+    out = {}
+    for split in names:
+        X = np.load(os.path.join(npy_dir, f"X_{split}.npy")).astype(np.float32)
+        G = np.load(os.path.join(npy_dir, f"G_{split}.npy")).astype(np.float32)
+        y = np.load(os.path.join(npy_dir, f"y_{split}.npy")).astype(np.int64)
+        if not (len(X) == len(G) == len(y)):
+            raise ValueError(f"Split '{split}' has mismatched lengths: X={len(X)} G={len(G)} y={len(y)}")
+        out[split] = (X, G, y)
+    return out
+
+
 # ------------------ TRAINING & EVALUATION ------------------
 def evaluate_split(model, loader, loss_fn, device):
     model.eval()
@@ -195,8 +214,24 @@ def train(
     use_batchnorm=False,
     augment=False,
     log_every=DEFAULT_LOG_EVERY,
+    splits=None,
 ):
-    if holdout_test_size and holdout_test_size > 0.0:
+    """
+    Train AstroHybrid and checkpoint on best validation loss.
+    If `splits` (from load_npy_splits) is given, the frozen train/val/test arrays are used as-is
+    and `images`, `gauss`, `labels`, `test_size`, `holdout_test_size` are ignored.
+    """
+    torch.manual_seed(random_state)
+    np.random.seed(random_state)
+    if splits is not None:
+        X_train, G_train, y_train = splits["train"]
+        X_val, G_val, y_val = splits["val"]
+        test_loader = None
+        if "test" in splits:
+            X_test, G_test, y_test = splits["test"]
+            test_ds = AstroDataset(X_test, G_test, y_test, augment=False, normalize_mode=normalize_mode)
+            test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False)
+    elif holdout_test_size and holdout_test_size > 0.0:
         X_dev, X_test, G_dev, G_test, y_dev, y_test = train_test_split(
             images, gauss, labels, test_size=holdout_test_size, stratify=labels, random_state=random_state
         )
@@ -361,7 +396,8 @@ def run_optuna_tuning(
 # ------------------ MAIN ENTRY ------------------
 def build_arg_parser():
     parser = argparse.ArgumentParser(description="Train AstroHybrid (CNN+Gaussian) model for FIRST morphology.")
-    parser.add_argument('--catalog', type=str, required=True, help="CSV with FITS paths and labels")
+    parser.add_argument('--catalog', type=str, default=None, help="CSV with FITS paths and labels (or use --npy_dir)")
+    parser.add_argument('--npy_dir', type=str, default=None, help="Directory with frozen X/G/y_{train,val,test}.npy splits; overrides --catalog")
     parser.add_argument('--fits_col', type=str, default='fits_cutout_path', help="CSV column with FITS cutout paths")
     parser.add_argument('--label_col', type=str, default='morphology_first', help="CSV column with class labels")
     parser.add_argument('--out_model', type=str, default='Notebook_GaussON_MiniLoss-400epoch.pt', help="Where to save .pt model")
@@ -401,15 +437,26 @@ def main():
         "y_stddev": args.y_stddev,
         "theta": args.theta,
     }
-    images, gauss, labels, le = preprocess_catalog(
-        args.catalog,
-        args.fits_col,
-        args.label_col,
-        label_classes=LABELS,
-        cutout_size=args.cutout_size,
-        allow_resize=args.allow_resize,
-        gauss_kwargs=gauss_kwargs,
-    )
+    splits = None
+    if args.npy_dir:
+        if args.tune:
+            parser.error("--tune is not supported with --npy_dir; tune on a catalog instead.")
+        splits = load_npy_splits(args.npy_dir, include_test=True)
+        le = LabelEncoder().fit(LABELS)
+        images = gauss = labels = None
+        print("Frozen splits: " + ", ".join(f"{k}={len(v[2])}" for k, v in splits.items()))
+    elif args.catalog:
+        images, gauss, labels, le = preprocess_catalog(
+            args.catalog,
+            args.fits_col,
+            args.label_col,
+            label_classes=LABELS,
+            cutout_size=args.cutout_size,
+            allow_resize=args.allow_resize,
+            gauss_kwargs=gauss_kwargs,
+        )
+    else:
+        parser.error("Provide --catalog or --npy_dir.")
     if args.tune:
         run_optuna_tuning(
             images,
@@ -447,6 +494,7 @@ def main():
             use_batchnorm=args.batchnorm,
             augment=args.augment,
             log_every=args.log_every,
+            splits=splits,
         )
 
 

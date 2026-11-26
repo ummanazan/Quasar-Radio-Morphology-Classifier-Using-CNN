@@ -9,7 +9,7 @@ FRII) should not depend on absolute brightness, so a robust model keeps most pre
 
 Usage:
 python evaluate.py --model GaussianOn_MinimumLoss_400epochs.pt --npy_dir path/to/NPY_FILES
-python evaluate.py --model astrohybrid_v2.pt --npy_dir path/to/NPY_FILES --normalize asinh --json_out results/v2.json
+python evaluate.py --model path/to/checkpoint.pt --npy_dir path/to/NPY_FILES --normalize asinh --json_out results/custom_test.json
 """
 
 import argparse

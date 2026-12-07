@@ -1,0 +1,64 @@
+{
+  "model": "astrohybrid_v2_asinh_bn_aug.pt",
+  "split": "test",
+  "normalize": "asinh",
+  "n": 287,
+  "accuracy": 0.8710801393728222,
+  "f1_macro": 0.7695072453067026,
+  "f1_weighted": 0.8700909568911729,
+  "log_loss": 0.33527145173867706,
+  "support": {
+    "COMPACT": 109,
+    "EXTENDED": 34,
+    "FAINT": 124,
+    "FRII": 20
+  },
+  "confusion_matrix": [
+    [
+      97,
+      10,
+      2,
+      0
+    ],
+    [
+      8,
+      21,
+      2,
+      3
+    ],
+    [
+      2,
+      0,
+      121,
+      1
+    ],
+    [
+      2,
+      6,
+      1,
+      11
+    ]
+  ],
+  "flux_scale_stress": {
+    "0.1": {
+      "accuracy": 0.8710801393728222,
+      "changed_all": 0.0,
+      "changed_non_faint": 0.0
+    },
+    "0.5": {
+      "accuracy": 0.8710801393728222,
+      "changed_all": 0.0,
+      "changed_non_faint": 0.0
+    },
+    "2.0": {
+      "accuracy": 0.8710801393728222,
+      "changed_all": 0.0,
+      "changed_non_faint": 0.0
+    },
+    "10.0": {
+      "accuracy": 0.8710801393728222,
+      "changed_all": 0.0,
+      "changed_non_faint": 0.0
+    }
+  }
+}

@@ -60,8 +60,8 @@ class TestPretrainedCheckpoint(unittest.TestCase):
                 np.testing.assert_allclose(probs, np.array(expected, dtype=np.float32), rtol=1e-4, atol=1e-7)
 
     def test_flux_scale_stress_reports_rates(self):
-        # Documents a known limitation of the frozen checkpoint: it was trained on raw flux,
-        # so absolute brightness leaks into the prediction (see README, "Known limitations").
+        # Documents a known behavior of the frozen checkpoint: it was trained on raw flux,
+        # so its predictions change with absolute brightness (see README, "Known limitations").
         X = np.stack([np.nan_to_num(fits.getdata(os.path.join(REPO_DIR, "sample_fits", f"sample_{n}.fits")))
                       for n in EXPECTED_SAMPLE_PROBS]).astype(np.float32)
         G = np.array([sm.gaussian_params(x) for x in X], dtype=np.float32)

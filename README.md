@@ -80,7 +80,7 @@ RA/Dec ──> FITSDownloader ──> validate (must start with FITS "SIMPLE" he
 ```
 
 **Design choices:**
-- The Gaussian branch gives the network an explicit, physically meaningful elongation and orientation signal that a 33x33 CNN learns poorly from about 1,300 examples.
+- The Gaussian branch gives the network explicit elongation and orientation features (the fitted widths and angle), which a 33x33 CNN learns poorly from about 1,300 examples.
 - These features are scale-invariant: the fit runs on the peak-normalized image, and `test_gaussian_features_are_flux_scale_invariant` checks this.
 - Class imbalance (FRII is about 7% of the data) is handled with a `WeightedRandomSampler` rather than loss weights.
 
@@ -125,31 +125,41 @@ Confusion matrix (rows = true, cols = predicted; order COMPACT, EXTENDED, FAINT,
 ```
 
 **Reading it:**
-- The errors are almost all EXTENDED vs. COMPACT/FRII. These are physically adjacent classes at FIRST's 5" resolution.
+- The errors are almost all EXTENDED vs. COMPACT/FRII.
 - FAINT is near perfect.
 - The two rare classes have wide uncertainty: 20 and 34 test examples.
 - A few thesis configurations were compared on this same test set, so treat these numbers as mildly optimistic.
 
-### Flux-scale stress test: the model uses brightness
+### Flux-scale stress test: shipped model (v1) vs. experimental v2
 
-Morphology should not change if a source is uniformly brighter or fainter. `evaluate.py` multiplies every test cutout by a constant and counts how many predictions change:
+`evaluate.py` multiplies every test cutout by a constant and counts how many predictions change:
 
-| Scale | Accuracy | Predictions changed |
-|---|---|---|
-| x0.1 | 0.641 | 35% |
-| x0.5 | 0.815 | 14% |
-| x1 | **0.920** | 0% |
-| x2 | 0.812 | 16% |
-| x10 | 0.244 | 75% |
+| Scale | v1 shipped: accuracy | v1: predictions changed | v2 (asinh + BN): accuracy | v2: predictions changed |
+|---|---|---|---|---|
+| x0.1 | 0.641 | 35% | 0.871 | 0% |
+| x0.5 | 0.815 | 14% | 0.871 | 0% |
+| x1 | **0.920** | 0% | 0.871 | 0% |
+| x2 | 0.812 | 16% | 0.871 | 0% |
+| x10 | 0.244 | 75% | 0.871 | 0% |
 
 **What the stress test shows:**
-- The shipped model was trained on raw Jy/beam flux, so absolute brightness leaks into its decision. For example, a FAINT source scaled 10x becomes "FRII".
+- v1 was trained on raw Jy/beam flux, so its predictions change with absolute brightness. For example, a FAINT source scaled 10x is classified "FRII".
+- **v2** (`astrohybrid_v2_asinh_bn_aug.pt`, trained on the same frozen split, selected on validation, scored on test once) uses per-cutout asinh scaling, BatchNorm, and D4 rotation/flip augmentation. Its predictions do not change with scale, by construction.
+- v2 scores **0.871 accuracy / 0.770 macro-F1**, about 5 points below v1.
+- v2 reused v1's hyperparameters and was trained once (seed 42), so it is a lower bound, not a tuned result.
+- Whether brightness should inform the classification is a physics question I am reviewing with Prof. Glikman. Until then, v1 stays the shipped model and v2 is an experimental comparison.
+
+```bash
+python train_classifier.py --npy_dir path/to/NPY_FILES --out_model astrohybrid_v2_asinh_bn_aug.pt \
+  --normalize asinh --batchnorm --augment --epochs 500
+python evaluate.py --model astrohybrid_v2_asinh_bn_aug.pt --npy_dir path/to/NPY_FILES --normalize asinh
+```
 
 ---
 
 ## Known limitations
 
-- **Brightness dependence.** The shipped checkpoint was trained on raw flux, so absolute brightness leaks into its predictions: scaling every test cutout by 10x drops accuracy to 0.244 (see the stress test above). Input normalization is a possible mitigation, but it has not been validated yet.
+- **Brightness dependence.** v1 was trained on raw flux, so its predictions change with absolute brightness: scaling every test cutout by 10x drops accuracy to 0.244. v2 removes that dependence at a cost of about 5 accuracy points. Which behavior is right for this sample is under review (see the stress test above).
 - **One Gaussian per source.** A single 2D Gaussian can lock onto one lobe of a well-separated FRII double. Two-component fits or image moments would help.
 - **FIRST resolution (5").** Structure smaller than the beam is invisible to any model. Pairing FIRST with VLASS (2.5") cutouts is the natural extension.
 - **Orientation features are not canonicalized.** The fitter's `(sigma_x, sigma_y, theta)` has the usual parameterization ambiguity. Encoding theta as `sin 2θ, cos 2θ` with `sigma_x >= sigma_y` would be cleaner.
@@ -160,9 +170,9 @@ Morphology should not change if a source is uniformly brighter or fainter. `eval
 ## Changelog (November 2026)
 
 - **Corrected the README metrics.** The previous README quoted 0.906 / 0.801 / 0.338, which did not match the shipped checkpoint. The numbers above come from `evaluate.py` on the frozen test split.
-- **Fixed an augmentation bug** in `AstroDataset._augment_sample`. For odd 90-degree rotations it both swapped `sigma_x`/`sigma_y` *and* added 90 degrees to `theta`. Those two changes cancel, so the shape features described the *unrotated* source while the image was rotated. `test_augmentation_keeps_features_consistent` refits the Gaussian on augmented images; it fails on the old code and passes now. The shipped checkpoint never used augmentation, so its results are unaffected.
 - **Added `evaluate.py`** (metrics, confusion matrix, flux-scale stress test, JSON output) and **`--npy_dir`** frozen-split training.
 - **Replaced a misleading test.** It asserted that a synthetic 1 Jy compact blob is classified FRII. It is now an exact regression on the four bundled *real* cutouts, plus feature, augmentation and split-validation tests.
+- **Added the experimental v2 checkpoint** and its comparison.
 
 ---
 
@@ -175,8 +185,9 @@ evaluate.py            held-out metrics + flux-scale stress test
 dashboard.py           local browser studio and README figure generator
 test_classifier.py     unit + regression tests
 GaussianOn_MinimumLoss_400epochs.pt   shipped checkpoint (raw flux)
+astrohybrid_v2_asinh_bn_aug.pt        experimental v2 checkpoint (use --normalize asinh)
 GaussOn_MinLoss_400epochs.db          Optuna study (1,995 trials)
-results/                              evaluate.py JSON output for the shipped checkpoint
+results/                              evaluate.py JSON outputs for both checkpoints
 sample_fits/                          four real FIRST cutouts, one per class
 ```
 
